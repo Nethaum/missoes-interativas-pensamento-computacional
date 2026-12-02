@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="app-version" content="3.6.1">
+  <meta name="app-version" content="3.6.2">
   <meta name="description" content="Missões interativas para aulas de Pensamento Computacional nos anos iniciais do Ensino Fundamental.">
   <meta name="author" content="Prof. Amilcar Notari Neto">
   <meta name="theme-color" content="#1e5a42">
@@ -18762,6 +18762,7 @@ const brStatesList = [
         typingStarsTotal: 0,
         typingPeek: false,
         typingDead: false,
+        cwOrder: [],
         cwLetters: {},
         cwHintWords: {},
         cwSel: null,
@@ -23845,12 +23846,21 @@ const brStatesList = [
         return crosswordPuzzlesByBand[state.ageBand ?? 0];
       }
 
+      // A ordem das cruzadinhas muda a cada vez que a missão começa; `state.round` conta a posição nessa ordem.
+      function currentCrosswordPuzzleIndex() {
+        return state.cwOrder[state.round];
+      }
+
+      function currentCrosswordPuzzle() {
+        return currentCrosswordPuzzles()[currentCrosswordPuzzleIndex()];
+      }
+
       // Grade da cruzadinha atual (montada uma vez só): cada palavra com suas casas e o mapa das casas, que guarda
       // as palavras que passam por elas (horizontal e/ou vertical).
       function currentCrosswordLayout() {
-        const cacheKey = `${state.ageBand ?? 0}:${state.round}`;
+        const cacheKey = `${state.ageBand ?? 0}:${currentCrosswordPuzzleIndex()}`;
         if (crosswordLayoutCache.has(cacheKey)) return crosswordLayoutCache.get(cacheKey);
-        const puzzle = currentCrosswordPuzzles()[state.round];
+        const puzzle = currentCrosswordPuzzle();
         const layout = crosswordBuildLayout(puzzle.words.map((entry) => entry.a));
         layout.cells = new Map();
         layout.words.forEach((word, position) => {
@@ -23920,6 +23930,8 @@ const brStatesList = [
       }
 
       function resetCrossword() {
+        const positions = currentCrosswordPuzzles().map((_, index) => index);
+        state.cwOrder = shuffle(positions, seedFromParts("crossword-order", state.missionSeed));
         state.cwHintsTotal = 0;
         startCrosswordPuzzle();
       }
@@ -24109,7 +24121,7 @@ const brStatesList = [
 
       function renderCrossword() {
         const puzzles = currentCrosswordPuzzles();
-        const puzzle = puzzles[state.round];
+        const puzzle = currentCrosswordPuzzle();
         const layout = currentCrosswordLayout();
         const activeWord = state.cwDone ? null : crosswordActiveWord(layout);
         const withIcon = (state.ageBand ?? 0) === 0;

@@ -9,6 +9,8 @@ const MISSION = 'Cruzadinha';
 const SETTLE_MS = 80;
 const COMPLETE_MS = 3000;
 const INTERACTION_BANDS = [0, 3];
+const ORDER_BAND = 2;
+const ORDER_ATTEMPTS = 6;
 const WRONG_LETTER = 'Q';
 const OTHER_WRONG_LETTER = 'W';
 
@@ -135,13 +137,26 @@ async function finishPuzzle(page, report, puzzle, layout, where, isLast) {
   return true;
 }
 
+// A ordem das cruzadinhas é sorteada a cada início: o teste descobre qual está na tela pelo título.
+async function puzzleOnScreen(page, puzzles, seen) {
+  const header = (await page.innerText('#mission')).toLowerCase();
+  return puzzles.find((puzzle) => !seen.has(puzzle) && header.includes(puzzle.title.toLowerCase()));
+}
+
 async function playBand(browser, report, server, band, puzzles) {
   const page = await newPage(browser);
   await openMenu(page, server.url, band);
   await openMission(page, MISSION);
   await page.waitForSelector('.cw-grid');
-  for (const [index, puzzle] of puzzles.entries()) {
+  const seen = new Set();
+  for (let index = 0; index < puzzles.length; index++) {
     const where = `faixa ${band}, cruzadinha ${index + 1}`;
+    const puzzle = await puzzleOnScreen(page, puzzles, seen);
+    if (!puzzle) {
+      report.problem(`${where}: a cruzadinha na tela deveria ser uma das ainda não resolvidas (cada uma aparece uma vez por partida)`);
+      break;
+    }
+    seen.add(puzzle);
     const layout = layoutOf(puzzle);
     const counter = (await page.innerText('#leftValue')).replace(/\s+/g, '');
     if (counter !== `${index + 1}/${puzzles.length}`) report.problem(`${where}: o contador deveria mostrar ${index + 1}/${puzzles.length} e mostra ${counter}`);
@@ -164,6 +179,21 @@ async function playBand(browser, report, server, band, puzzles) {
   await page.close();
 }
 
+// Cada partida sorteia a ordem: abrir a missão várias vezes não pode mostrar sempre a mesma cruzadinha primeiro.
+async function checkOrderChanges(browser, report, server, puzzles) {
+  const firstTitles = new Set();
+  for (let attempt = 0; attempt < ORDER_ATTEMPTS; attempt++) {
+    const page = await newPage(browser);
+    await openMenu(page, server.url, ORDER_BAND);
+    await openMission(page, MISSION);
+    await page.waitForSelector('.cw-grid');
+    const first = await puzzleOnScreen(page, puzzles, new Set());
+    firstTitles.add(first ? first.title : '?');
+    await page.close();
+  }
+  if (firstTitles.size < 2) report.problem(`a ordem das cruzadinhas deveria ser sorteada, mas em ${ORDER_ATTEMPTS} partidas a primeira foi sempre a mesma`);
+}
+
 // O botão início (toque longo) continua levando ao painel mesmo com o teclado ocupado pela cruzadinha.
 async function checkExit(browser, report, server) {
   const page = await newPage(browser);
@@ -181,6 +211,7 @@ async function main() {
   const browser = await launchBrowser();
   try {
     for (const [band, puzzles] of bands.entries()) await playBand(browser, report, server, band, puzzles);
+    await checkOrderChanges(browser, report, server, bands[ORDER_BAND]);
     await checkExit(browser, report, server);
     report.ok(`Cruzadinha: ${bands.reduce((sum, puzzles) => sum + puzzles.length, 0)} cruzadinhas resolvidas pelo teclado`);
   } finally {
