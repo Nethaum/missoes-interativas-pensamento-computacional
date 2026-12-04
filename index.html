@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="app-version" content="3.6.2">
+  <meta name="app-version" content="3.6.3">
   <meta name="description" content="Missões interativas para aulas de Pensamento Computacional nos anos iniciais do Ensino Fundamental.">
   <meta name="author" content="Prof. Amilcar Notari Neto">
   <meta name="theme-color" content="#1e5a42">
@@ -547,6 +547,36 @@
       z-index: 1;
       display: block;
       max-width: 100%;
+    }
+
+    .assessment-gated .about-close,
+    .assessment-gated .lesson-plan-actions {
+      display: none;
+    }
+
+    .assessment-gate {
+      display: grid;
+      justify-items: center;
+      gap: 14px;
+      padding: 12px 4px;
+      text-align: center;
+    }
+
+    .assessment-gate-icon {
+      font-size: 56px;
+      line-height: 1;
+    }
+
+    .assessment-gate-call {
+      margin: 0;
+      color: var(--card-ink);
+      font-size: 30px;
+      font-weight: 950;
+      line-height: 1.1;
+    }
+
+    .assessment-unlock-button {
+      width: min(100%, 360px);
     }
 
     .support-title {
@@ -10229,7 +10259,7 @@
           </div>
           <div class="assessment-box">
             <div class="support-title">📝 Modo avaliação</div>
-            <p class="support-text">Em 20 missões com resposta certa ou errada: 10 perguntas por missão (5 em Robô coletor e Estante Organizada, 3 em Robô Programador, que são fases inteiras), uma tentativa em cada, sem mostrar a resposta. Início, recomeçar e voltar ficam desativados enquanto o aluno responde, e o resultado aparece no fim, pronto para imprimir. Nada é guardado.</p>
+            <p class="support-text">Em 20 missões com resposta certa ou errada: 10 perguntas por missão (5 em Robô coletor e Estante Organizada, 3 em Robô Programador, que são fases inteiras), uma tentativa em cada, sem mostrar a resposta. Início, recomeçar e voltar ficam desativados enquanto o aluno responde. No fim, a tela pede que o aluno chame o professor e não mostra a nota: o professor libera o resultado segurando um botão por 5 segundos, e ele fica pronto para imprimir. Nada é guardado.</p>
             <button id="assessmentModeButton" class="support-open-link" type="button" aria-pressed="false">📝 Ligar o modo avaliação</button>
           </div>
           <div class="assessment-box">
@@ -20414,13 +20444,94 @@ const brStatesList = [
         `;
       }
 
+      // Ao fim da prova o resultado fica escondido: o aluno só vê o aviso para chamar o professor e a janela não fecha.
+      // O professor libera o resultado segurando o botão.
+      const ASSESSMENT_UNLOCK_HOLD_MS = 5000;
+      let assessmentGateRun = null;
+      let assessmentHoldStartedAt = 0;
+      let assessmentHoldFrame = null;
+
+      function assessmentUnlockLabel() {
+        return `🧑 Professor: segure ${ASSESSMENT_UNLOCK_HOLD_MS / 1000} segundos`;
+      }
+
+      function assessmentGateHtml() {
+        return `
+          <div class="assessment-gate">
+            <div class="assessment-gate-icon" aria-hidden="true">✋</div>
+            <h2 class="lesson-plan-title">Avaliação concluída!</h2>
+            <p class="assessment-gate-call">Chame o(a) professor(a).</p>
+            <p class="lesson-plan-summary">Não feche esta janela. O resultado só aparece para o professor.</p>
+            <button id="assessmentUnlockButton" class="adult-hold-button assessment-unlock-button" type="button">
+              <span class="adult-hold-progress"></span>
+              <span class="adult-hold-text">${assessmentUnlockLabel()}</span>
+            </button>
+            <div id="assessmentGateNotice" class="support-notice">Só o professor deve liberar o resultado.</div>
+          </div>`;
+      }
+
+      function paintAssessmentHold(progress, label) {
+        const button = document.getElementById("assessmentUnlockButton");
+        button.style.setProperty("--adult-hold-progress", `${Math.round(progress * 100)}%`);
+        button.querySelector(".adult-hold-text").textContent = label;
+      }
+
+      function stopAssessmentHold() {
+        window.cancelAnimationFrame(assessmentHoldFrame);
+        assessmentHoldFrame = null;
+        assessmentHoldStartedAt = 0;
+      }
+
+      function revealAssessmentResult() {
+        const run = assessmentGateRun;
+        stopAssessmentHold();
+        assessmentGateRun = null;
+        lessonPlanModal.classList.remove("assessment-gated");
+        lessonPlanContent.innerHTML = assessmentResultHtml(run);
+      }
+
+      function tickAssessmentHold() {
+        if (!assessmentHoldStartedAt) return;
+        const elapsed = Date.now() - assessmentHoldStartedAt;
+        if (elapsed >= ASSESSMENT_UNLOCK_HOLD_MS) {
+          revealAssessmentResult();
+          return;
+        }
+        const secondsLeft = Math.ceil((ASSESSMENT_UNLOCK_HOLD_MS - elapsed) / 1000);
+        paintAssessmentHold(elapsed / ASSESSMENT_UNLOCK_HOLD_MS, `Continue segurando ${secondsLeft}s`);
+        assessmentHoldFrame = window.requestAnimationFrame(tickAssessmentHold);
+      }
+
+      function startAssessmentHold(event) {
+        event.preventDefault();
+        stopAssessmentHold();
+        assessmentHoldStartedAt = Date.now();
+        tickAssessmentHold();
+      }
+
+      function cancelAssessmentHold() {
+        if (!assessmentHoldStartedAt) return;
+        stopAssessmentHold();
+        paintAssessmentHold(0, assessmentUnlockLabel());
+        document.getElementById("assessmentGateNotice").textContent = "Soltou antes do tempo. Segure até o final.";
+      }
+
+      function openAssessmentGate(run) {
+        assessmentGateRun = run;
+        lessonPlanModal.classList.add("assessment-gated");
+        lessonPlanContent.innerHTML = assessmentGateHtml();
+        const button = document.getElementById("assessmentUnlockButton");
+        button.addEventListener("pointerdown", startAssessmentHold);
+        ["pointerup", "pointerleave", "pointercancel"].forEach((name) => button.addEventListener(name, cancelAssessmentHold));
+        lessonPlanModal.hidden = false;
+      }
+
       function finishAssessmentRun() {
         const run = state.assessmentRun;
         state.assessmentRun = null;
         updateAssessmentLock();
         returnToMissionMenu(run.missionId);
-        lessonPlanContent.innerHTML = assessmentResultHtml(run);
-        lessonPlanModal.hidden = false;
+        openAssessmentGate(run);
       }
 
       function setAssessmentMode(on) {
@@ -30550,6 +30661,7 @@ const brStatesList = [
       }
 
       function closeLessonPlanModal() {
+        if (assessmentGateRun) return;
         lessonPlanModal.hidden = true;
       }
 

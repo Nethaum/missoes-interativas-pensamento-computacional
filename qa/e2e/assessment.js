@@ -1,8 +1,9 @@
-// Modo avaliação: 10 perguntas, uma tentativa, sem resposta na tela, botões de saída desativados e resultado no fim.
+// Modo avaliação: 10 perguntas, uma tentativa, sem resposta na tela, botões de saída desativados e, no fim, o resultado
+// escondido atrás do aviso para chamar o professor (botão de segurar).
 const { loadConst } = require('../lib/extract');
 const { startServer } = require('../lib/server');
 const { launchBrowser, newPage, openMenu, openMission } = require('../lib/browser');
-const { setAssessmentMode } = require('../lib/assessment');
+const { setAssessmentMode, resultIsVisible, unlockResult, GATE_BUTTON, UNLOCK_HOLD_MS } = require('../lib/assessment');
 const { createReport } = require('../lib/report');
 
 const BAND_USED = 3;
@@ -68,7 +69,28 @@ async function checkMissedList(page, report, expectedMissed) {
   if (!(await page.$$eval('#lessonPlanModal .assessment-missed li', (items) => items.every((item) => item.textContent.includes('Resposta certa'))))) report.problem('cada pergunta errada deveria mostrar a resposta certa');
 }
 
+// Fim da prova: sem nota na tela, sem botão para fechar, e só segurar o botão até o fim libera o resultado.
+async function checkGate(page, report) {
+  await page.waitForSelector(GATE_BUTTON, { state: 'visible', timeout: 5000 }).catch(() => report.problem('ao fim da avaliação deveria aparecer o aviso para chamar o professor'));
+  const gateText = await page.innerText('#lessonPlanModal').catch(() => '');
+  if (!gateText.includes('Chame o(a) professor(a)')) report.problem(`o aviso deveria pedir para chamar o professor ("${gateText.replace(/\s+/g, ' ')}")`);
+  if (/acertos|\d+%/.test(gateText) || (await page.$(RESULT_SCORE))) report.problem('a nota não pode aparecer antes de o professor liberar');
+  for (const selector of ['#lessonPlanCloseButton', '#lessonPlanBackButton', '#lessonPlanPrintButton']) {
+    if (await page.locator(selector).isVisible()) report.problem(`${selector} não deveria aparecer enquanto o resultado está travado`);
+  }
+  await page.keyboard.press('Escape');
+  await page.mouse.click(2, 2);
+  await page.waitForTimeout(300);
+  if (!(await page.locator(GATE_BUTTON).isVisible())) report.problem('Esc ou clicar fora não deveriam fechar o aviso');
+  await unlockResult(page, UNLOCK_HOLD_MS / 2);
+  await page.waitForTimeout(300);
+  if (await page.$(RESULT_SCORE)) report.problem('soltar o botão antes do tempo não deveria liberar o resultado');
+  if (!(await page.locator(GATE_BUTTON).isVisible())) report.problem('depois de soltar antes do tempo o botão deveria continuar na tela');
+}
+
 async function checkResult(page, report, expectedHits, wrongQuestions) {
+  await checkGate(page, report);
+  await unlockResult(page);
   await page.waitForSelector(RESULT_SCORE, { state: 'visible', timeout: 5000 }).catch(() => report.problem('o resultado não apareceu no fim da avaliação'));
   const score = ((await page.innerText(RESULT_SCORE).catch(() => '')) || '').replace(/\s+/g, ' ');
   if (!score.includes(`${expectedHits} de ${QUESTIONS} acertos`)) report.problem(`resultado inesperado: "${score}"`);
@@ -116,12 +138,13 @@ async function checkGenericAssessment(page, report, mission) {
   await openMission(page, title);
   await page.waitForSelector(ready || option);
   for (let clicks = 0; clicks < MAX_CLICKS; clicks++) {
-    if (await page.locator('#lessonPlanModal .assessment-score').isVisible().catch(() => false)) break;
+    if (await resultIsVisible(page)) break;
     if (prepare) await prepare(page);
     const selector = typeof option === 'function' ? await option(page) : option;
     await page.locator(selector).first().click({ timeout: 3000 }).catch(() => {});
     await page.waitForTimeout(ANSWER_SETTLE_MS);
   }
+  await unlockResult(page).catch(() => report.problem(`${title}: o aviso para chamar o professor não apareceu`));
   await page.waitForSelector(RESULT_SCORE, { state: 'visible', timeout: 5000 }).catch(() => report.problem(`${title}: o resultado não apareceu`));
   const score = ((await page.innerText(RESULT_SCORE).catch(() => '')) || '').replace(/\s+/g, ' ');
   if (!new RegExp(`de ${QUESTIONS} acertos`).test(score)) report.problem(`${title}: avaliação sem ${QUESTIONS} perguntas ("${score}")`);
